@@ -8,6 +8,8 @@ import { downloadFile } from './flashHandler';
 import { closeAllSerial } from './serialHandler';
 
 const PACKAGES_API_URL = 'https://5jzpvxny0g.execute-api.ap-southeast-2.amazonaws.com/packages';
+const PACKAGE_PAGE_SIZE = 250;
+const MAX_PACKAGE_PAGES = 20; // safety bound against a misbehaving API
 const CACHE_KEY = 'mp.packagesCache';
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const ALLOWED_STATUSES = ['HUMAN_REVIEWED', 'VALID'];
@@ -113,12 +115,28 @@ async function setCachedPackages(ctx: HandlerContext, packages: PackageInfo[]): 
 }
 
 /**
+ * Walks every page and returns the combined items.
+ */
+async function fetchAllPackagePages(): Promise<RawPackage[]> {
+  const all: RawPackage[] = [];
+  for (let page = 1; page <= MAX_PACKAGE_PAGES; page++) {
+    const res = await fetchJson(`${PACKAGES_API_URL}?page=${page}&pageSize=${PACKAGE_PAGE_SIZE}`);
+    if (!res || !Array.isArray(res.items)) {
+      throw new Error('Unexpected response format from package list API');
+    }
+    all.push(...res.items);
+    if (res.items.length === 0 || (typeof res.total === 'number' && all.length >= res.total)) break;
+  }
+  return all;
+}
+
+/**
  * Fetches the full checkmim.com package list, keeping only reviewed/valid
  * entries and tagging each with whether it's GitHub-hosted (the only host
  * we can currently auto-install from).
  */
 async function fetchPackages(): Promise<PackageInfo[]> {
-  const raw: RawPackage[] = await fetchJson(PACKAGES_API_URL);
+  const raw = await fetchAllPackagePages();
   return raw
     .filter(p => ALLOWED_STATUSES.includes(p.status))
     .map(p => ({
